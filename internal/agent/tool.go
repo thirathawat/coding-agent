@@ -39,9 +39,31 @@ const (
 type Action struct {
 	// Summary describes the action to the user in one line.
 	Summary string
+	// Permission is nil if the action may run without asking the user.
+	Permission *Permission
 	// Run performs the action and returns the result for Claude.
 	Run func(ctx context.Context) (string, error)
 }
+
+// Permission is what the user has to allow before an action runs.
+type Permission struct {
+	// Scope says what the user allows for the rest of the session, as in "Allow the agent to ...". Actions
+	// with the same scope share the permission.
+	Scope string
+	// Preview shows what the summary leaves out, such as the changes in a file. It can be empty.
+	Preview string
+}
+
+// Decision is the user's answer to a request for permission.
+type Decision int
+
+// The answers that the user can give.
+const (
+	Deny Decision = iota
+	AllowOnce
+	// AllowSession allows the scope of the permission until the agent ends.
+	AllowSession
+)
 
 // definition describes the tool to the API.
 func (t Tool) definition() anthropic.BetaToolUnionParam {
