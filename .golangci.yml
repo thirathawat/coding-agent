@@ -21,6 +21,11 @@ linters:
   settings:
     errcheck:
       check-blank: true
+      # When the terminal can't show a message, there is no other place for it.
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
     errorlint:
       errorf: false
     godoclint:
