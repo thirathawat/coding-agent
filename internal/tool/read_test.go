@@ -136,9 +136,6 @@ func TestReadFileFailures(t *testing.T) {
 		"wide":     strings.Repeat("a", 200_000),
 		"sub/file": "",
 	})
-	outside := filepath.Join(t.TempDir(), "secret")
-	writeFile(t, outside, "secret")
-	symlink(t, outside, filepath.Join(dir, "link"))
 	symlink(t, "nowhere", filepath.Join(dir, "broken"))
 	if err := os.Truncate(filepath.Join(dir, "sub", "file"), 11<<20); err != nil {
 		t.Fatal(err)
@@ -151,7 +148,7 @@ func TestReadFileFailures(t *testing.T) {
 	}{
 		{"missing file", map[string]any{"path": "nothing"}, "no such file"},
 		{"directory", map[string]any{"path": "sub"}, "is not a regular file"},
-		{"device", map[string]any{"path": "/dev/zero"}, "outside the project"},
+		{"device", map[string]any{"path": "/dev/zero"}, "is not a regular file"},
 		{"binary file", map[string]any{"path": "binary"}, "is not a text file"},
 		{"other encoding", map[string]any{"path": "latin1"}, "is not a text file"},
 		{"huge file", map[string]any{"path": "sub/file"}, "is too large"},
@@ -160,9 +157,6 @@ func TestReadFileFailures(t *testing.T) {
 		{"line before the start", map[string]any{"path": "text", "first_line": -1}, "first_line"},
 		{"no lines", map[string]any{"path": "text", "line_count": -1}, "line_count"},
 		{"wrong type", map[string]any{"path": 1}, "path"},
-		{"path outside the project", map[string]any{"path": "../x"}, "outside the project"},
-		{"absolute path outside", map[string]any{"path": outside}, "outside the project"},
-		{"link to outside", map[string]any{"path": "link"}, "outside the project"},
 		{"broken link", map[string]any{"path": "broken"}, "broken link"},
 	}
 	for _, test := range tests {

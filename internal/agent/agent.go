@@ -2,6 +2,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,12 +15,16 @@ import (
 // maxReplyTokens limits one reply, thinking included. It's the most that all current models accept.
 const maxReplyTokens = 64_000
 
-// Observer shows the user what the agent does.
-type Observer interface {
+// User is the person that the agent works for.
+type User interface {
+	// ShowWaiting shows that Claude starts to work on a reply, which can take a while.
+	ShowWaiting()
 	// ShowText shows the next part of what Claude writes.
 	ShowText(text string)
 	// ShowCall shows the summary of an action that is about to run.
 	ShowCall(summary string)
+	// Approve asks whether an action with a permission may run. An error ends the work on the prompt.
+	Approve(ctx context.Context, action Action) (Decision, error)
 }
 
 // Agent has a conversation with Claude and runs the tools that Claude asks for.
@@ -29,9 +34,11 @@ type Agent struct {
 	// Instructions tell Claude how to work. They apply to the whole conversation.
 	Instructions string
 	Tools        []Tool
-	Observer     Observer
+	User         User
 
 	conversation []anthropic.BetaMessageParam
+	// allowedScopes are the permissions that the user gave for the session.
+	allowedScopes []string
 }
 
 // Send adds a prompt to the conversation and returns the answer, after Claude used the tools that it needs.
@@ -81,11 +88,19 @@ func (a *Agent) requestReply(ctx context.Context) (anthropic.BetaMessage, error)
 		System:       []anthropic.BetaTextBlockParam{{Text: a.Instructions}},
 		Messages:     a.conversation,
 		CacheControl: anthropic.NewBetaCacheControlEphemeralParam(),
+		// The API replaces a long conversation with a summary, which is a part of its reply.
+		ContextManagement: anthropic.BetaContextManagementConfigParam{
+			Edits: []anthropic.BetaContextManagementConfigEditUnionParam{
+				{OfCompact20260112: &anthropic.BetaCompact20260112EditParam{}},
+			},
+		},
+		Betas: []anthropic.AnthropicBeta{anthropic.AnthropicBetaCompact2026_01_12},
 	}
 	for _, tool := range a.Tools {
 		params.Tools = append(params.Tools, tool.definition())
 	}
 
+	a.User.ShowWaiting()
 	stream := a.Client.Beta.Messages.NewStreaming(ctx, params)
 	defer stream.Close() //nolint:errcheck // Err already reports a reply that could not be read.
 	var reply anthropic.BetaMessage
@@ -95,7 +110,7 @@ func (a *Agent) requestReply(ctx context.Context) (anthropic.BetaMessage, error)
 			return anthropic.BetaMessage{}, fmt.Errorf("read the reply: %w", err)
 		}
 		if event.Type == "content_block_delta" && event.Delta.Type == "text_delta" {
-			a.Observer.ShowText(event.Delta.Text)
+			a.User.ShowText(event.Delta.Text)
 		}
 	}
 	if err := errors.Join(ctx.Err(), stream.Err()); err != nil {
@@ -108,8 +123,10 @@ func (a *Agent) requestReply(ctx context.Context) (anthropic.BetaMessage, error)
 }
 
 // answerCalls adds a result for each call to the conversation, because the API requires one even for a call
-// that didn't run. It returns an error if ctx ended.
+// that didn't run. It returns an error with context.Canceled if the user interrupted.
 func (a *Agent) answerCalls(ctx context.Context, calls []anthropic.BetaToolUseBlock, stopReason anthropic.BetaStopReason) error {
+	ctx, interrupt := context.WithCancelCause(ctx)
+	defer interrupt(nil)
 	var results []anthropic.BetaContentBlockParamUnion
 	for _, call := range calls {
 		var result string
@@ -121,6 +138,9 @@ func (a *Agent) answerCalls(ctx context.Context, calls []anthropic.BetaToolUseBl
 			err = errors.New("the call didn't run, because the user interrupted")
 		default:
 			result, err = a.runCall(ctx, call)
+			if undecided, ok := errors.AsType[undecidedError](err); ok {
+				interrupt(undecided)
+			}
 		}
 		if err != nil {
 			result = err.Error()
@@ -128,7 +148,7 @@ func (a *Agent) answerCalls(ctx context.Context, calls []anthropic.BetaToolUseBl
 		results = append(results, anthropic.NewBetaToolResultBlock(call.ID, result, err != nil))
 	}
 	a.conversation = append(a.conversation, anthropic.NewBetaUserMessage(results...))
-	return ctx.Err()
+	return errors.Join(ctx.Err(), context.Cause(ctx))
 }
 
 func (a *Agent) runCall(ctx context.Context, call anthropic.BetaToolUseBlock) (string, error) {
@@ -140,9 +160,40 @@ func (a *Agent) runCall(ctx context.Context, call anthropic.BetaToolUseBlock) (s
 	if err != nil {
 		return "", err
 	}
-	a.Observer.ShowCall(action.Summary)
+	if err := a.checkPermission(ctx, action); err != nil {
+		return "", err
+	}
+	a.User.ShowCall(action.Summary)
 	return action.Run(ctx)
 }
+
+// checkPermission returns an error if the action may not run. It asks the user if necessary.
+func (a *Agent) checkPermission(ctx context.Context, action Action) error {
+	if action.Permission == nil || slices.Contains(a.allowedScopes, action.Permission.Scope) {
+		return nil
+	}
+	decision, err := a.User.Approve(ctx, action)
+	// The program can be told to end while the question is open.
+	if err := cmp.Or(err, ctx.Err()); err != nil {
+		return undecidedError{err}
+	}
+	switch decision {
+	case AllowOnce:
+		return nil
+	case AllowSession:
+		a.allowedScopes = append(a.allowedScopes, action.Permission.Scope)
+		return nil
+	default:
+		return errors.New("the user didn't allow this")
+	}
+}
+
+// undecidedError reports that a request for permission got no answer.
+type undecidedError struct{ cause error }
+
+func (e undecidedError) Error() string { return "ask for permission: " + e.cause.Error() }
+
+func (e undecidedError) Unwrap() error { return e.cause }
 
 // refusalError reports that Claude refused a prompt. It holds the explanation, which can be empty.
 type refusalError struct{ explanation string }

@@ -13,6 +13,8 @@ import (
 
 // Reply is what the server answers to one request.
 type Reply struct {
+	// Summary replaces the conversation so far, like the API does with a long one.
+	Summary string
 	// Text is split into several parts, as in a real stream.
 	Text      string
 	ToolCalls []ToolCall
@@ -46,8 +48,9 @@ type Request struct {
 		Description string         `json:"description"`
 		InputSchema map[string]any `json:"input_schema"`
 	} `json:"tools"`
-	CacheControl map[string]any `json:"cache_control"`
-	Header       http.Header    `json:"-"`
+	CacheControl      map[string]any `json:"cache_control"`
+	ContextManagement map[string]any `json:"context_management"`
+	Header            http.Header    `json:"-"`
 }
 
 // Message is one message of the conversation.
@@ -58,11 +61,24 @@ type Message struct {
 
 // Block is a part of a message. Which fields are set depends on its type.
 type Block struct {
-	Type      string  `json:"type"`
-	Text      string  `json:"text"`
-	ToolUseID string  `json:"tool_use_id"`
-	IsError   bool    `json:"is_error"`
-	Content   []Block `json:"content"`
+	Type      string `json:"type"`
+	Text      string `json:"text"`
+	ToolUseID string `json:"tool_use_id"`
+	IsError   bool   `json:"is_error"`
+	Content   Blocks `json:"content"`
+}
+
+// Blocks is the content of a block. The API also accepts a text instead of a list.
+type Blocks []Block
+
+// UnmarshalJSON reads a text as one block.
+func (b *Blocks) UnmarshalJSON(data []byte) error {
+	var text string
+	if json.Unmarshal(data, &text) == nil {
+		*b = Blocks{{Type: "text", Text: text}}
+		return nil
+	}
+	return json.Unmarshal(data, (*[]Block)(b))
 }
 
 // Server answers requests with the replies that a test gives it, in order.
@@ -151,6 +167,14 @@ func stream(w io.Writer, reply Reply) {
 	}})
 
 	index := 0
+	if reply.Summary != "" {
+		start := map[string]any{"type": "compaction", "content": nil}
+		writeEvent(w, "content_block_start", map[string]any{"index": index, "content_block": start})
+		delta := map[string]any{"type": "compaction_delta", "content": reply.Summary}
+		writeEvent(w, "content_block_delta", map[string]any{"index": index, "delta": delta})
+		writeEvent(w, "content_block_stop", map[string]any{"index": index})
+		index++
+	}
 	if reply.Text != "" {
 		writeBlock(w, index, map[string]any{"type": "text", "text": ""}, "text_delta", "text", reply.Text)
 		index++

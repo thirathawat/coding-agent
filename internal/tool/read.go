@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/thirathawat/coding-agent/internal/agent"
@@ -50,11 +51,13 @@ func ReadFile(project Project) agent.Tool {
 			if err != nil {
 				return agent.Action{}, err
 			}
+			var permission *agent.Permission
 			if file.isOutside {
-				return agent.Action{}, fmt.Errorf("%s is outside the project", file.name)
+				permission = &agent.Permission{Scope: "read files in " + filepath.Dir(file.path)}
 			}
 			return agent.Action{
-				Summary: "Read " + file.name,
+				Summary:    "Read " + file.name,
+				Permission: permission,
 				Run: func(context.Context) (string, error) {
 					text, err := readText(file)
 					if err != nil {

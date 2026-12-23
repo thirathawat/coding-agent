@@ -14,13 +14,23 @@ import (
 	"github.com/thirathawat/coding-agent/internal/claudetest"
 )
 
+var errNoAnswer = errors.New("nobody answers")
+
 // recorder keeps what the agent shows to the user.
 type recorder struct {
 	text  strings.Builder
 	calls []string
+	// waits counts how often Claude started to work on a reply.
+	waits int
 	// onCall runs when a tool call starts.
 	onCall func()
+	// decisions are the answers to requests for permission, in order.
+	decisions []Decision
+	// asked has the summaries of the actions that needed an answer.
+	asked []string
 }
+
+func (r *recorder) ShowWaiting() { r.waits++ }
 
 func (r *recorder) ShowText(text string) { r.text.WriteString(text) }
 
@@ -29,6 +39,16 @@ func (r *recorder) ShowCall(summary string) {
 	if r.onCall != nil {
 		r.onCall()
 	}
+}
+
+func (r *recorder) Approve(_ context.Context, action Action) (Decision, error) {
+	r.asked = append(r.asked, action.Summary)
+	if len(r.decisions) == 0 {
+		return Deny, errNoAnswer
+	}
+	decision := r.decisions[0]
+	r.decisions = r.decisions[1:]
+	return decision, nil
 }
 
 // greetTool greets the name in its input, and fails for the name "nobody".
@@ -60,14 +80,14 @@ func greetTool() Tool {
 	}
 }
 
-func newAgent(server *claudetest.Server, observer Observer) *Agent {
+func newAgent(server *claudetest.Server, user User) *Agent {
 	return &Agent{
 		Client: anthropic.NewClient(
 			option.WithoutEnvironmentDefaults(), option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
 		Model:        "test-model",
 		Instructions: "Be brief.",
 		Tools:        []Tool{greetTool()},
-		Observer:     observer,
+		User:         user,
 	}
 }
 
@@ -390,11 +410,11 @@ func TestSendInterruptedDuringTools(t *testing.T) {
 func TestSendInterruptedDuringReply(t *testing.T) {
 	server := claudetest.NewServer(t, claudetest.Reply{Text: "partial", Hang: true}, claudetest.Reply{Text: "ok"})
 	ctx, cancel := context.WithCancel(t.Context())
-	a := newAgent(server, cancelOnText{cancel})
+	a := newAgent(server, &cancelOnText{cancel: cancel})
 	if _, err := a.Send(ctx, "hi"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Send() error = %v, want context.Canceled", err)
 	}
-	a.Observer = &recorder{}
+	a.User = &recorder{}
 	if _, err := a.Send(t.Context(), "go on"); err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +423,132 @@ func TestSendInterruptedDuringReply(t *testing.T) {
 	}
 }
 
-type cancelOnText struct{ cancel context.CancelFunc }
+type cancelOnText struct {
+	recorder
+	cancel context.CancelFunc
+}
 
-func (c cancelOnText) ShowText(string) { c.cancel() }
-func (c cancelOnText) ShowCall(string) {}
+func (c *cancelOnText) ShowText(string) { c.cancel() }
+
+// permissionAgent has the greet tool, which needs a permission of its own for each first letter.
+func permissionAgent(server *claudetest.Server, user User) *Agent {
+	assistant := newAgent(server, user)
+	planGreeting := assistant.Tools[0].Plan
+	assistant.Tools[0].Plan = func(input json.RawMessage) (Action, error) {
+		action, err := planGreeting(input)
+		name := strings.TrimPrefix(action.Summary, "Greet ")
+		action.Permission = &Permission{Scope: "greet " + name[:1]}
+		return action, err
+	}
+	return assistant
+}
+
+func TestSendAsksForPermission(t *testing.T) {
+	server := claudetest.NewServer(t,
+		claudetest.Reply{ToolCalls: []claudetest.ToolCall{
+			call("1", "Ann"), call("2", "Ann"), call("3", "Amy"), call("4", "Bob"), call("5", "Ben"),
+		}},
+		claudetest.Reply{Text: "ok"},
+		claudetest.Reply{ToolCalls: []claudetest.ToolCall{call("6", "Abe")}},
+		claudetest.Reply{Text: "ok"})
+	user := &recorder{decisions: []Decision{AllowOnce, AllowSession, Deny, AllowOnce}}
+	assistant := permissionAgent(server, user)
+
+	for range 2 {
+		if _, err := assistant.Send(t.Context(), "Greet them"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []string{"Greet Ann", "Greet Ann", "Greet Bob", "Greet Ben"}; !reflect.DeepEqual(user.asked, want) {
+		t.Errorf("asked for %q, want %q", user.asked, want)
+	}
+	if want := []string{"Greet Ann", "Greet Ann", "Greet Amy", "Greet Ben", "Greet Abe"}; !reflect.DeepEqual(user.calls, want) {
+		t.Errorf("calls = %q, want %q", user.calls, want)
+	}
+	want := []string{
+		"1: Hello, Ann", "2: Hello, Ann", "3: Hello, Amy", "!4: the user didn't allow this", "5: Hello, Ben",
+	}
+	if got := toolResults(t, server.Requests()[1]); !reflect.DeepEqual(got, want) {
+		t.Errorf("results = %q, want %q", got, want)
+	}
+}
+
+// The user can leave the question open, for example with Ctrl-C. That ends the turn.
+func TestSendWithoutDecision(t *testing.T) {
+	server := claudetest.NewServer(t,
+		claudetest.Reply{ToolCalls: []claudetest.ToolCall{call("1", "Ann"), call("2", "Bob")}},
+		claudetest.Reply{Text: "ok"})
+	user := &recorder{}
+	assistant := permissionAgent(server, user)
+	if _, err := assistant.Send(t.Context(), "Greet them"); !errors.Is(err, errNoAnswer) || !errors.Is(err, context.Canceled) {
+		t.Errorf("Send() error = %v, want %v and %v", err, errNoAnswer, context.Canceled)
+	}
+	if len(user.asked) != 1 || len(user.calls) > 0 {
+		t.Errorf("asked for %q and ran %q, want one question and no call", user.asked, user.calls)
+	}
+
+	if _, err := assistant.Send(t.Context(), "go on"); err != nil {
+		t.Fatal(err)
+	}
+	request := server.Requests()[1]
+	request.Messages = request.Messages[:3]
+	want := []string{
+		"!1: ask for permission: nobody answers",
+		"!2: the call didn't run, because the user interrupted",
+	}
+	if got := toolResults(t, request); !reflect.DeepEqual(got, want) {
+		t.Errorf("results = %q, want %q", got, want)
+	}
+}
+
+func TestSendKeepsSummary(t *testing.T) {
+	server := claudetest.NewServer(t,
+		claudetest.Reply{Summary: "We said hi.", Text: "hello"}, claudetest.Reply{Text: "ok"})
+	user := &recorder{}
+	assistant := newAgent(server, user)
+	answer, err := assistant.Send(t.Context(), "hi")
+	if err != nil || answer != "hello" || user.text.String() != "hello" {
+		t.Fatalf("Send() = %q, %v and showed %q, want hello without the summary", answer, err, user.text.String())
+	}
+	if _, err := assistant.Send(t.Context(), "go on"); err != nil {
+		t.Fatal(err)
+	}
+
+	request := server.Requests()[1]
+	want := map[string]any{"edits": []any{map[string]any{"type": "compact_20260112"}}}
+	if !reflect.DeepEqual(request.ContextManagement, want) {
+		t.Errorf("context_management = %v, want %v", request.ContextManagement, want)
+	}
+	if got := request.Header.Get("Anthropic-Beta"); !strings.Contains(got, "compact-2026-01-12") {
+		t.Errorf("beta header = %q, want the one of the summaries", got)
+	}
+	if block := request.Messages[1].Content[0]; block.Type != "compaction" || block.Content[0].Text != "We said hi." {
+		t.Errorf("first block of the reply = %+v, want the summary", block)
+	}
+	if user.waits != 2 {
+		t.Errorf("waits = %d, want 2", user.waits)
+	}
+}
+
+// The program can be told to end while the question is open.
+func TestSendInterruptedDuringQuestion(t *testing.T) {
+	server := claudetest.NewServer(t, claudetest.Reply{ToolCalls: []claudetest.ToolCall{call("1", "Ann")}})
+	ctx, cancel := context.WithCancel(t.Context())
+	user := &cancelOnQuestion{cancel: cancel}
+	if _, err := permissionAgent(server, user).Send(ctx, "Greet Ann"); !errors.Is(err, context.Canceled) {
+		t.Errorf("Send() error = %v, want context.Canceled", err)
+	}
+	if len(user.calls) > 0 {
+		t.Errorf("calls = %q, want none", user.calls)
+	}
+}
+
+type cancelOnQuestion struct {
+	recorder
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnQuestion) Approve(context.Context, Action) (Decision, error) {
+	c.cancel()
+	return AllowOnce, nil
+}

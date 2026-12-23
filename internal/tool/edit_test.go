@@ -187,6 +187,53 @@ func TestChangeKeepsNewerContent(t *testing.T) {
 	}
 }
 
+func TestPermissionScopes(t *testing.T) {
+	project, dir := newProject(t, map[string]string{"text": "a\n", ".git/config": "a\n", "sub/.GIT/hooks/x": "a\n"})
+	outside := t.TempDir()
+	outside, err := filepath.EvalSymlinks(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outside, "file")
+	writeFile(t, outsideFile, "a\n")
+	symlink(t, outsideFile, filepath.Join(dir, "link"))
+
+	const inProject = "change files in the project"
+	tests := []struct {
+		name  string
+		tool  agent.Tool
+		path  string
+		scope string
+	}{
+		{"read in the project", ReadFile(project), "text", ""},
+		{"read outside", ReadFile(project), outsideFile, "read files in " + outside},
+		{"read through a link", ReadFile(project), "link", "read files in " + outside},
+		{"edit in the project", EditFile(project), "text", inProject},
+		{"write in the project", WriteFile(project), "new/file", inProject},
+		{"edit outside", EditFile(project), outsideFile, "change " + outsideFile},
+		{"write through a link", WriteFile(project), "link", "change " + outsideFile},
+		// Git runs programs that these files name.
+		{"Git configuration", EditFile(project), ".git/config", "change .git/config"},
+		{"nested Git hook", WriteFile(project), "sub/.GIT/hooks/x", "change sub/.GIT/hooks/x"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			input := map[string]any{"path": test.path, "old_text": "a", "new_text": "b", "content": "b\n"}
+			action, err := plan(t, test.tool, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			if action.Permission != nil {
+				got = action.Permission.Scope
+			}
+			if got != test.scope {
+				t.Errorf("scope = %q, want %q", got, test.scope)
+			}
+		})
+	}
+}
+
 func TestPlanWritesNothing(t *testing.T) {
 	project, dir := newProject(t, nil)
 	if _, err := plan(t, WriteFile(project), map[string]any{"path": "a/b", "content": ""}); err != nil {

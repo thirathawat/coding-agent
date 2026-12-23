@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"log"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -35,6 +37,16 @@ func connect(t *testing.T, server *claudetest.Server) {
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "")
 }
 
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPromptOption(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -61,9 +73,7 @@ func TestPromptOption(t *testing.T) {
 
 func TestPromptWithTools(t *testing.T) {
 	t.Chdir(t.TempDir())
-	if err := os.WriteFile("notes\x1b", []byte("Buy milk.\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, "notes\x1b", "Buy milk.\n")
 	server := claudetest.NewServer(t,
 		claudetest.Reply{Text: "Let me see.", ToolCalls: []claudetest.ToolCall{
 			{ID: "a", Name: "read_file", Input: `{"path":"notes\u001b"}`},
@@ -109,6 +119,8 @@ func TestFailures(t *testing.T) {
 		{"unknown option", []string{"-x"}, 2, "-x"},
 		{"argument without an option", []string{"-p", "hi", "there"}, 2, "there"},
 		{"empty prompt", []string{"-p", " "}, 2, "prompt"},
+		{"no terminal", nil, 1, "with -p"},
+		{"no questions to skip", []string{"-yes"}, 2, "-yes only works with -p"},
 		{"rejected API key", []string{"-p", "hi"}, 1, "ANTHROPIC_API_KEY"},
 	}
 	for _, test := range tests {
@@ -133,6 +145,20 @@ func TestInterruptedPrompt(t *testing.T) {
 	}
 }
 
+// The SDK logs its warnings.
+func TestLogGoesToStderr(t *testing.T) {
+	server := claudetest.NewServer(t, claudetest.Reply{Text: "ok"})
+	connect(t, server)
+	var stdout, stderr bytes.Buffer
+	if status := run(t.Context(), []string{"-p", "hi"}, &stdout, &stderr); status != 0 {
+		t.Errorf("status = %d, want 0", status)
+	}
+	log.Print("warning\x1b[2J")
+	if got, want := stderr.String(), `warning\x1b[2J`; !strings.Contains(got, want) {
+		t.Errorf("stderr = %q, want it to have %q", got, want)
+	}
+}
+
 func TestErrorsArePrintable(t *testing.T) {
 	refusal := claudetest.Reply{StopReason: "refusal", Explanation: "No\x1b[2K"}
 	tests := []struct {
@@ -151,5 +177,80 @@ func TestErrorsArePrintable(t *testing.T) {
 				t.Errorf("stderr = %q, want it to have %q without control characters", got, test.want)
 			}
 		})
+	}
+}
+
+func TestYesOption(t *testing.T) {
+	const input = `{"command":"echo done > result"}`
+	tests := []struct {
+		name     string
+		args     []string
+		stderr   string
+		isResult bool
+	}{
+		{"without", nil, "* Not allowed without -yes: Run echo done > result\n", false},
+		{"with", []string{"-yes"}, "* Run echo done > result\n", true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			server := claudetest.NewServer(t,
+				claudetest.Reply{ToolCalls: []claudetest.ToolCall{{ID: "a", Name: "run_command", Input: input}}},
+				claudetest.Reply{Text: "ok"})
+			got := runCommand(t, server, append(test.args, "-p", "go")...)
+			if want := (result{0, "ok\n", test.stderr}); got != want {
+				t.Errorf("result = %+v, want %+v", got, want)
+			}
+			if _, err := os.Stat("result"); (err == nil) != test.isResult {
+				t.Errorf("Stat(result) error = %v, want the file: %t", err, test.isResult)
+			}
+		})
+	}
+}
+
+func TestProjectGuidance(t *testing.T) {
+	t.Chdir(t.TempDir())
+	files := map[string]string{
+		"AGENTS.md":                      "Use tabs.",
+		".claude/skills/greet/SKILL.md":  "---\ndescription: Greet somebody\n---\nSay hi to $0.",
+		".claude/skills/broken/SKILL.md": "",
+	}
+	for path, content := range files {
+		writeFile(t, path, content)
+	}
+	server := claudetest.NewServer(t,
+		claudetest.Reply{ToolCalls: []claudetest.ToolCall{{ID: "a", Name: "load_skill", Input: `{"name":"greet","arguments":"Bo"}`}}},
+		claudetest.Reply{Text: "ok"})
+
+	got := runCommand(t, server, "-p", "/greet Ann")
+	if got.status != 0 || !strings.Contains(got.stderr, "broken") || !strings.HasSuffix(got.stderr, "* Use the skill greet\n") {
+		t.Errorf("result = %+v, want a warning about the broken skill", got)
+	}
+	requests := server.Requests()
+	for _, want := range []string{"Use tabs.", "- greet: Greet somebody", "load it with load_skill"} {
+		if system := requests[0].System[0].Text; !strings.Contains(system, want) {
+			t.Errorf("system = %q, want it to have %q", system, want)
+		}
+	}
+	if prompt := requests[0].Messages[0].Content[0].Text; !strings.HasSuffix(prompt, "Say hi to Ann.") {
+		t.Errorf("prompt = %q, want the instructions of the skill", prompt)
+	}
+	if result := requests[1].Messages[2].Content[0].Content[0].Text; !strings.HasSuffix(result, "Say hi to Bo.") {
+		t.Errorf("result = %q, want the instructions of the skill", result)
+	}
+}
+
+// A project must not send files from outside of it without permission.
+func TestGuidanceOutsideTheProject(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "secret")
+	writeFile(t, outside, "secret")
+	t.Chdir(t.TempDir())
+	if err := os.Symlink(outside, "AGENTS.md"); err != nil {
+		t.Fatal(err)
+	}
+	server := claudetest.NewServer(t)
+	got := runCommand(t, server, "-p", "hi")
+	if got.status != 1 || !strings.Contains(got.stderr, "outside the project") || len(server.Requests()) > 0 {
+		t.Errorf("result = %+v after %d requests, want an error before the first one", got, len(server.Requests()))
 	}
 }
