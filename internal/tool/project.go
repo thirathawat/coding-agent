@@ -37,6 +37,45 @@ func OpenProject(dir string) (Project, error) {
 	return Project{root}, nil
 }
 
+// ReadText returns the content of a text file in the project. A path that leads outside is an error, and the
+// error for a missing file is fs.ErrNotExist.
+func (p Project) ReadText(path string) (string, error) {
+	file, err := p.locateInside(path)
+	if err != nil {
+		return "", err
+	}
+	return readText(file)
+}
+
+// ReadDir returns the sorted names in a directory of the project. A path that leads outside is an error, and
+// the error for a missing directory is fs.ErrNotExist.
+func (p Project) ReadDir(path string) ([]string, error) {
+	dir, err := p.locateInside(path)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir.path)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names, nil
+}
+
+func (p Project) locateInside(path string) (file, error) {
+	located, err := p.locate(path)
+	if err != nil {
+		return file{}, err
+	}
+	if located.isOutside {
+		return file{}, fmt.Errorf("%s leads to %s, which is outside the project", path, located.path)
+	}
+	return located, nil
+}
+
 // file is the place that a path leads to.
 type file struct {
 	// path is absolute and has no symbolic links.
