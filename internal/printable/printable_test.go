@@ -1,11 +1,11 @@
-package terminal
+package printable
 
 import (
 	"strings"
 	"testing"
 )
 
-func TestPrintable(t *testing.T) {
+func TestText(t *testing.T) {
 	tests := []struct{ name, text, want string }{
 		{"text", "สวัสดี, naïve 👩‍💻 ❤️\n\tcode", "สวัสดี, naïve 👩‍💻 ❤️\n\tcode"},
 		{"escape sequence", "a\x1b[2Kb", `a\x1b[2Kb`},
@@ -21,16 +21,16 @@ func TestPrintable(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := Printable(test.text); got != test.want {
-				t.Errorf("Printable(%q) = %q, want %q", test.text, got, test.want)
+			if got := Text(test.text); got != test.want {
+				t.Errorf("Text(%q) = %q, want %q", test.text, got, test.want)
 			}
 		})
 	}
 }
 
-func TestPrintableLine(t *testing.T) {
-	if got, want := PrintableLine("go test\n\t\x1b"), `go test\n\t\x1b`; got != want {
-		t.Errorf("PrintableLine() = %q, want %q", got, want)
+func TestLine(t *testing.T) {
+	if got, want := Line("go test\n\t\x1b"), `go test\n\t\x1b`; got != want {
+		t.Errorf("Line() = %q, want %q", got, want)
 	}
 }
 

@@ -17,7 +17,7 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/v2"
 
 	"github.com/thirathawat/coding-agent/internal/agent"
-	"github.com/thirathawat/coding-agent/internal/terminal"
+	"github.com/thirathawat/coding-agent/internal/printable"
 	"github.com/thirathawat/coding-agent/internal/tool"
 )
 
@@ -36,7 +36,7 @@ func main() {
 
 // run runs the command and returns its exit status.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	stderr = terminal.Writer{Output: stderr}
+	stderr = printable.Writer{Output: stderr}
 	options, err := parseOptions(args, stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return 0
@@ -110,7 +110,7 @@ func answerPrompt(ctx context.Context, options options, stdout, stderr io.Writer
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(stdout, terminal.Printable(answer))
+	_, err = fmt.Fprintln(stdout, printable.Text(answer))
 	return err
 }
 
@@ -132,5 +132,5 @@ type progress struct{ output io.Writer }
 func (p progress) ShowText(string) {}
 
 func (p progress) ShowCall(summary string) {
-	fmt.Fprintf(p.output, "* %s\n", terminal.PrintableLine(summary))
+	fmt.Fprintf(p.output, "* %s\n", printable.Line(summary))
 }

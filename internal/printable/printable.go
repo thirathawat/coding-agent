@@ -1,5 +1,5 @@
-// Package terminal connects the agent with the person at the terminal.
-package terminal
+// Package printable makes text safe to show in a terminal.
+package printable
 
 import (
 	"fmt"
@@ -9,9 +9,9 @@ import (
 	"unicode/utf8"
 )
 
-// Printable returns text with escapes instead of the characters that control the terminal or that can't be
+// Text returns text with escapes instead of the characters that control the terminal or that can't be
 // seen. Otherwise, a file or a command could change what the user sees.
-func Printable(text string) string {
+func Text(text string) string {
 	var result strings.Builder
 	for len(text) > 0 {
 		char, size := utf8.DecodeRuneInString(text)
@@ -26,9 +26,9 @@ func Printable(text string) string {
 	return result.String()
 }
 
-// PrintableLine returns text like Printable, but in one line.
-func PrintableLine(text string) string {
-	return strings.NewReplacer("\n", `\n`, "\t", `\t`).Replace(Printable(text))
+// Line returns text like Text, but in one line.
+func Line(text string) string {
+	return strings.NewReplacer("\n", `\n`, "\t", `\t`).Replace(Text(text))
 }
 
 func isPrintable(char rune, size int) bool {
@@ -45,12 +45,12 @@ func isPrintable(char rune, size int) bool {
 		unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }
 
-// Writer writes text to Output like Printable returns it. Each call has to write complete characters.
+// Writer writes text to Output like Text returns it. Each call has to write complete characters.
 type Writer struct{ Output io.Writer }
 
 // Write writes the printable form of text, and returns the length of text itself.
 func (w Writer) Write(text []byte) (int, error) {
-	if _, err := io.WriteString(w.Output, Printable(string(text))); err != nil {
+	if _, err := io.WriteString(w.Output, Text(string(text))); err != nil {
 		return 0, err
 	}
 	return len(text), nil

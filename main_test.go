@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/thirathawat/coding-agent/internal/claudetest"
-	"github.com/thirathawat/coding-agent/internal/terminal"
+	"github.com/thirathawat/coding-agent/internal/printable"
 )
 
 // result is what a run of the command leaves behind.
@@ -147,7 +147,7 @@ func TestErrorsArePrintable(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			got := runCommand(t, claudetest.NewServer(t, refusal), test.args...).stderr
-			if !strings.Contains(got, test.want) || got != terminal.Printable(got) {
+			if !strings.Contains(got, test.want) || got != printable.Text(got) {
 				t.Errorf("stderr = %q, want it to have %q without control characters", got, test.want)
 			}
 		})
