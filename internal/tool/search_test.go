@@ -23,11 +23,21 @@ var searchedFiles = map[string]string{
 	"internal/data.db": "run\x00\n",
 }
 
+// TestMain keeps the user's Git configuration, such as ignored files, out of the tests.
+func TestMain(m *testing.M) {
+	for _, name := range []string{"GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME"} {
+		if err := os.Setenv(name, os.DevNull); err != nil {
+			panic(err)
+		}
+	}
+	os.Exit(m.Run())
+}
+
 func runGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	command := exec.Command("git", args...)
 	command.Dir = dir
-	command.Env = append(gitEnvironment(), "GIT_CONFIG_GLOBAL="+os.DevNull)
+	command.Env = gitEnvironment()
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, output)
@@ -79,6 +89,15 @@ func TestSearchText(t *testing.T) {
 	}
 }
 
+// The README warns about this.
+func TestSearchFindsSecretsThatGitDoesNotIgnore(t *testing.T) {
+	project, _ := newProject(t, map[string]string{".env": "KEY=1\n"})
+	got, err := use(t, SearchText(project), map[string]any{"pattern": "KEY"})
+	if want := ".env:1: KEY=1\n"; err != nil || got != want {
+		t.Errorf("result = %q, %v, want %q", got, err, want)
+	}
+}
+
 func TestSearchInRepository(t *testing.T) {
 	files := map[string]string{"repository/sub/new.go": "run\n", "repository/other.go": "run\n"}
 	for name, content := range searchedFiles {
@@ -94,6 +113,33 @@ func TestSearchInRepository(t *testing.T) {
 
 	got, err := use(t, FindFiles(project), map[string]any{"pattern": ""})
 	if want := ".gitignore\ninternal/data.db\ninternal/run.go\nmain.go\nnew.go\nไทย.md\n"; err != nil || got != want {
+		t.Errorf("files = %q, %v, want %q", got, err, want)
+	}
+}
+
+// Git itself never adds such a path, but a project can come with any index.
+func TestSearchLeavesOutTrackedPathsToOutside(t *testing.T) {
+	_, dir := newProject(t, map[string]string{"secret": "", "repository/aa/secret": "", "repository/file": ""})
+	repository := filepath.Join(dir, "repository")
+	runGit(t, repository, "init", "-q")
+	runGit(t, repository, "add", ".")
+	index := filepath.Join(repository, ".git", "index")
+	content, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(string(content), "aa/secret", "../secret", 1)
+	if changed == string(content) {
+		t.Fatal("the index doesn't have the path aa/secret")
+	}
+	writeFile(t, index, changed)
+	project, err := OpenProject(repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := use(t, FindFiles(project), map[string]any{"pattern": ""})
+	if want := "aa/secret\nfile\n"; err != nil || got != want {
 		t.Errorf("files = %q, %v, want %q", got, err, want)
 	}
 }
@@ -141,11 +187,17 @@ func TestSearchLeavesOutNestedRepositories(t *testing.T) {
 		"app/.env":          "SECRET\n",
 		"worktree/.git":     "gitdir: elsewhere\n",
 		"worktree/sub/.env": "SECRET\n",
+		"valid/.env":        "SECRET\n",
 	})
+	runGit(t, filepath.Join(dir, "valid"), "init", "-q")
 	for _, name := range []string{"without a repository", "in a repository"} {
 		got, err := use(t, SearchText(project), map[string]any{"pattern": "SECRET"})
 		if want := "file:1: SECRET\n"; err != nil || got != want {
 			t.Errorf("result %s = %q, %v, want %q", name, got, err, want)
+		}
+		got, err = use(t, FindFiles(project), map[string]any{"pattern": ""})
+		if want := "file\n"; err != nil || got != want {
+			t.Errorf("files %s = %q, %v, want %q", name, got, err, want)
 		}
 		runGit(t, dir, "init", "-q")
 	}
@@ -199,16 +251,26 @@ func TestSearchRunsNoPrograms(t *testing.T) {
 }
 
 func TestSearchIgnoresGitVariables(t *testing.T) {
-	_, other := newProject(t, map[string]string{"file": ""})
+	_, other := newProject(t, map[string]string{".env": ""})
 	runGit(t, other, "init", "-q")
-	project, dir := newProject(t, map[string]string{".gitignore": ".env\n", ".env": "SECRET\n"})
+	runGit(t, other, "add", ".env")
+	project, dir := newProject(t, map[string]string{".env": "SECRET\n", "file": ""})
 	runGit(t, dir, "init", "-q")
-	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
-	t.Setenv("GIT_WORK_TREE", other)
+	writeFile(t, filepath.Join(dir, ".git", "info", "exclude"), ".env\n")
 
-	got, err := use(t, FindFiles(project), map[string]any{"pattern": ""})
-	if want := ".gitignore\n"; err != nil || got != want {
-		t.Errorf("files = %q, %v, want %q", got, err, want)
+	for name, value := range map[string]string{
+		"GIT_DIR":        filepath.Join(other, ".git"),
+		"GIT_WORK_TREE":  other,
+		"GIT_INDEX_FILE": filepath.Join(other, ".git", "index"),
+		"GIT_COMMON_DIR": filepath.Join(other, ".git"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, value)
+			got, err := use(t, FindFiles(project), map[string]any{"pattern": ""})
+			if want := "file\n"; err != nil || got != want {
+				t.Errorf("files = %q, %v, want %q", got, err, want)
+			}
+		})
 	}
 }
 

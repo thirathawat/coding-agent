@@ -130,7 +130,7 @@ func (p Project) searchText(ctx context.Context, pattern, files *regexp.Regexp) 
 			unreadable++
 			continue
 		}
-		matches = append(matches, matchingLines(name, text, pattern)...)
+		matches = append(matches, matchingLines(name, text, pattern, maxFoundLines+1-len(matches))...)
 	}
 
 	var result strings.Builder
@@ -149,11 +149,14 @@ func (p Project) searchText(ctx context.Context, pattern, files *regexp.Regexp) 
 	return result.String(), nil
 }
 
-// matchingLines returns the lines of a file that match a pattern, each after the file's name and its number.
-func matchingLines(name, text string, pattern *regexp.Regexp) []string {
+// matchingLines returns up to limit lines of a file that match a pattern, each after the file's name and its number.
+func matchingLines(name, text string, pattern *regexp.Regexp, limit int) []string {
 	var matches []string
 	number := 0
 	for line := range strings.Lines(text) {
+		if len(matches) == limit {
+			break
+		}
 		number++
 		line = strings.TrimRight(line, "\r\n")
 		if pattern.MatchString(line) {

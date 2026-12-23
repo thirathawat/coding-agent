@@ -105,7 +105,11 @@ func hasRepository(dir string) bool {
 func (p Project) hasFile(name string) bool {
 	path := filepath.Join(p.root, name)
 	file, err := p.locate(path)
-	if err != nil || file.path != path {
+	if err != nil || file.isOutside || file.path != path {
+		return false
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
 	// Git takes a repository with a broken link to its data for a normal directory.
@@ -114,8 +118,7 @@ func (p Project) hasFile(name string) bool {
 			return false
 		}
 	}
-	info, err := os.Lstat(path)
-	return err == nil && info.Mode().IsRegular()
+	return true
 }
 
 // gitEnvironment returns the environment without the variables that make Git use another repository than the
@@ -134,7 +137,7 @@ func (p Project) listWithGit(ctx context.Context) ([]string, error) {
 	command := exec.CommandContext(ctx, "git", "-c", "core.fsmonitor=false",
 		"ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	command.Dir = p.root
-	command.Env = append(gitEnvironment(), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none")
+	command.Env = append(gitEnvironment(), "GIT_ALLOW_PROTOCOL=none")
 	output, err := command.Output()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
