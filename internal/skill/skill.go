@@ -139,7 +139,11 @@ func (s Skills) Tool() agent.Tool {
 		Description: "Load the instructions of a skill, to follow them.",
 		Parameters: []agent.Parameter{
 			{Name: "name", Type: agent.String, Description: "Name of the skill", IsRequired: true},
-			{Name: "arguments", Type: agent.String, Description: "What to use the skill for, if its instructions need it"},
+			{
+				Name:        "arguments",
+				Type:        agent.String,
+				Description: "What to use the skill for, if its instructions need it",
+			},
 		},
 		Plan: func(input json.RawMessage) (agent.Action, error) {
 			var arguments struct {

@@ -78,8 +78,10 @@ func (s *Session) readLine(ctx context.Context, prompt string, history []string)
 		err = errors.Join(err, s.normal.apply(s.input))
 	}()
 	editor := lineedit.Editor{
-		Input: keyboard{ctx, s.input}, Output: s.output, History: history,
-		Size: func() (int, int) { return size(s.output) },
+		Input:   keyboard{ctx, s.input},
+		Output:  s.output,
+		History: history,
+		Size:    func() (int, int) { return size(s.output) },
 	}
 	return editor.ReadLine(prompt)
 }

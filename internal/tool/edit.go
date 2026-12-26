@@ -21,7 +21,9 @@ func EditFile(project Project) agent.Tool {
 		Parameters: []agent.Parameter{
 			{Name: "path", Type: agent.String, Description: "Path of the file", IsRequired: true},
 			{
-				Name: "old_text", Type: agent.String, IsRequired: true,
+				Name:        "old_text",
+				Type:        agent.String,
+				IsRequired:  true,
 				Description: "Exact text to replace, without line numbers. It must be in the file only once, so include as much of the text around it as that takes",
 			},
 			{Name: "new_text", Type: agent.String, Description: "Text to put in its place", IsRequired: true},

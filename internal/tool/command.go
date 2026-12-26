@@ -30,7 +30,8 @@ func RunCommand(project Project) agent.Tool {
 		Parameters: []agent.Parameter{
 			{Name: "command", Type: agent.String, Description: "Command to run", IsRequired: true},
 			{
-				Name: "timeout_seconds", Type: agent.Integer,
+				Name: "timeout_seconds",
+				Type: agent.Integer,
 				Description: fmt.Sprintf("After how many seconds to stop the command. The default is %d, and the maximum is %d",
 					defaultTimeoutSeconds, maxTimeoutSeconds),
 			},
