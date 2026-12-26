@@ -25,9 +25,14 @@ func ReadFile(project Project) agent.Tool {
 			"A long file is cut off, with a note that says where to continue.",
 		Parameters: []agent.Parameter{
 			{Name: "path", Type: agent.String, Description: "Path of the file", IsRequired: true},
-			{Name: "first_line", Type: agent.Integer, Description: "Number of the first line to read. The default is 1"},
 			{
-				Name: "line_count", Type: agent.Integer,
+				Name:        "first_line",
+				Type:        agent.Integer,
+				Description: "Number of the first line to read. The default is 1",
+			},
+			{
+				Name:        "line_count",
+				Type:        agent.Integer,
 				Description: fmt.Sprintf("How many lines to read. The default and the maximum are %d", maxReadLines),
 			},
 		},

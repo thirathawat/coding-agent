@@ -26,7 +26,9 @@ func FindFiles(project Project) agent.Tool {
 		Name:        "find_files",
 		Description: "List the files of the project whose path matches a pattern. " + leftOutFiles,
 		Parameters: []agent.Parameter{{
-			Name: "pattern", Type: agent.String, IsRequired: true,
+			Name:        "pattern",
+			Type:        agent.String,
+			IsRequired:  true,
 			Description: `Regular expression in RE2 syntax, such as "_test\.go$" or "^docs/". It can match a part of the path, which is relative to the project`,
 		}},
 		Plan: func(input json.RawMessage) (agent.Action, error) {
@@ -56,11 +58,14 @@ func SearchText(project Project) agent.Tool {
 			"The result has the path and the number of each line. " + leftOutFiles,
 		Parameters: []agent.Parameter{
 			{
-				Name: "pattern", Type: agent.String, IsRequired: true,
+				Name:        "pattern",
+				Type:        agent.String,
+				IsRequired:  true,
 				Description: `Regular expression in RE2 syntax for a part of the line. Start it with (?i) to ignore case`,
 			},
 			{
-				Name: "files", Type: agent.String,
+				Name:        "files",
+				Type:        agent.String,
 				Description: `Regular expression for the paths to search, such as "\.go$". The default is all files`,
 			},
 		},

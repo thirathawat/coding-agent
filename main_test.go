@@ -75,11 +75,14 @@ func TestPromptWithTools(t *testing.T) {
 	t.Chdir(t.TempDir())
 	writeFile(t, "notes\x1b", "Buy milk.\n")
 	server := claudetest.NewServer(t,
-		claudetest.Reply{Text: "Let me see.", ToolCalls: []claudetest.ToolCall{
-			{ID: "a", Name: "read_file", Input: `{"path":"notes\u001b"}`},
-			{ID: "b", Name: "find_files", Input: `{"pattern":"^n"}`},
-			{ID: "c", Name: "search_text", Input: `{"pattern":"milk"}`},
-		}},
+		claudetest.Reply{
+			Text: "Let me see.",
+			ToolCalls: []claudetest.ToolCall{
+				{ID: "a", Name: "read_file", Input: `{"path":"notes\u001b"}`},
+				{ID: "b", Name: "find_files", Input: `{"pattern":"^n"}`},
+				{ID: "c", Name: "search_text", Input: `{"pattern":"milk"}`},
+			},
+		},
 		claudetest.Reply{Text: "You need \x1b[1mmilk."})
 
 	got := runCommand(t, server, "-p", "What do I need?")
